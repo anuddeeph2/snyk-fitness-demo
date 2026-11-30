@@ -1,0 +1,101 @@
+apiVersion: automation.cloudbees.io/v1alpha1
+kind: workflow
+name: snyk-multibranch-pipeline
+
+# Runs the Jenkins pipeline of this repo on the CloudBees CI controller (crumb + buildWithParameters), polls the stage
+# status through wfapi (same approach as the IGS income and sample-spring-boot-app workflows), then publishes an
+# evidence item with the result, the stage table and the Snyk counts from the archived snyk.json.
+# Jobs run on the edge runner (label anup-sp-1 = mac-docker-runner-sp-1).
+# Secrets needed in Unify: CBCI_USER and CBCI_TOKEN (Jenkins API login). No other secrets.
+on:
+  workflow_dispatch:
+
+jobs:
+  jenkins:
+    runs-on: anup-sp-1
+    outputs:
+      build_number: ${{ steps.build.outputs.build_number }}
+      build_result: ${{ steps.build.outputs.build_result }}
+      build_url: ${{ steps.build.outputs.build_url }}
+      stages_md: ${{ steps.build.outputs.stages_md }}
+      snyk_md: ${{ steps.build.outputs.snyk_md }}
+    steps:
+      - name: Run the Jenkins pipeline and wait for it
+        id: build
+        uses: docker://alpine:3.19  # literal required
+        shell: sh
+        env:
+          CBCI_USER: ${{ secrets.CBCI_USER }}
+          CBCI_TOKEN: ${{ secrets.CBCI_TOKEN }}
+        run: |
+          set -eu
+          apk add --no-cache curl jq >/dev/null
+          BASE="http://cloudbees-ci.34.75.0.106.nip.io/fitness-tracker"
+          JOB="job/synk-multibranch/job/snyk-multibranch/job/feature%2Fsnyk-e2e"
+          CFG="$(mktemp)"; JAR="$(mktemp)"; chmod 600 "$CFG" "$JAR"
+          printf 'user = "%s:%s"\n' "$CBCI_USER" "$CBCI_TOKEN" > "$CFG"
+          PREV="$(curl -sS -K "$CFG" "$BASE/$JOB/lastBuild/api/json?tree=number" | jq -r '.number // 0' 2>/dev/null || echo 0)"
+          case "$PREV" in ''|*[!0-9]*) PREV=0;; esac
+          echo "Last Jenkins build before trigger: #$PREV"
+          CRUMB_JSON="$(curl -sS -K "$CFG" -c "$JAR" "$BASE/crumbIssuer/api/json")"
+          FIELD="$(printf '%s' "$CRUMB_JSON" | jq -r '.crumbRequestField')"
+          CRUMB="$(printf '%s' "$CRUMB_JSON" | jq -r '.crumb')"
+          CODE="$(curl -sS -K "$CFG" -b "$JAR" -H "$FIELD: $CRUMB" -X POST -o /dev/null -w '%{http_code}'  "$BASE/$JOB/buildWithParameters?delay=0")"
+          echo "trigger: HTTP $CODE"
+          case "$CODE" in 200|201|302) ;; *) echo "Jenkins refused the trigger" >&2; exit 1;; esac
+          i=0
+          while [ "$i" -lt 120 ]; do
+            R="$(curl -sS -K "$CFG" "$BASE/$JOB/lastBuild/api/json?tree=number,building,result" || true)"
+            NUM="$(printf '%s' "$R" | jq -r '.number // 0' 2>/dev/null || echo 0)"
+            BUILDING="$(printf '%s' "$R" | jq -r '.building' 2>/dev/null || echo true)"
+            RESULT="$(printf '%s' "$R" | jq -r '.result // "RUNNING"' 2>/dev/null || echo RUNNING)"
+            if [ "$NUM" -gt "$PREV" ]; then
+              WF="$(curl -sS -K "$CFG" "$BASE/$JOB/$NUM/wfapi/describe" || true)"
+              printf '%s' "$WF" | jq -r '.stages[]? | "    \(.status)  \(.name)  (\((.durationMillis // 0) / 1000 | floor)s)"' 2>/dev/null || echo "    (stages not available yet)"
+            fi
+            if [ "$NUM" -gt "$PREV" ] && [ "$BUILDING" = "false" ]; then
+              echo "Jenkins build #$NUM finished: $RESULT"
+              printf '%s' "$NUM" > "$CLOUDBEES_OUTPUTS/build_number"
+              printf '%s' "$RESULT" > "$CLOUDBEES_OUTPUTS/build_result"
+              printf '%s' "$BASE/$JOB/$NUM/" > "$CLOUDBEES_OUTPUTS/build_url"
+              STAGES="$(printf '%s' "$WF" | jq -r '.stages[]? | "| \(.name) | \(.status) | \((.durationMillis // 0) / 1000 | floor)s |"' 2>/dev/null || true)"
+              printf '%s' "${STAGES:-| (no stage data) | n/a | n/a |}" > "$CLOUDBEES_OUTPUTS/stages_md"
+              # Snyk counts from the archived snyk.json (Jenkins artifact)
+              SJ="$(mktemp)"
+              CODE="$(curl -sS -K "$CFG" -o "$SJ" -w '%{http_code}' "$BASE/$JOB/$NUM/artifact/snyk.json" || echo 000)"
+              if [ "$CODE" = "200" ]; then
+                SN="$(jq -r '"| Snyk (jenkins) | \([.vulnerabilities[]? | select(.severity=="critical")] | length) | \([.vulnerabilities[]? | select(.severity=="high")] | length) | \([.vulnerabilities[]? | select(.severity=="medium")] | length) | \([.vulnerabilities[]? | select(.severity=="low")] | length) | \(.vulnerabilities | length) |"' "$SJ" 2>/dev/null || true)"
+              fi
+              printf '%s' "${SN:-| Snyk (jenkins) | n/a | n/a | n/a | n/a | n/a |}" > "$CLOUDBEES_OUTPUTS/snyk_md"
+              printf '%s' "$WF" | jq -r '.stages[]? | select(.status == "FAILED") | "  ERROR in [" + .name + "]: " + (.error.message // "see console")' 2>/dev/null || true
+              rm -f "$CFG" "$JAR" "$SJ"
+              # UNSTABLE is expected here: the Snyk stage marks the build UNSTABLE when it finds vulnerabilities
+              case "$RESULT" in SUCCESS|UNSTABLE) exit 0;; *) echo "Jenkins build did not succeed" >&2; exit 1;; esac
+            fi
+            i=$((i+1)); sleep 10
+          done
+          echo "Timed out waiting for the Jenkins build" >&2
+          exit 1
+
+  evidence:
+    runs-on: anup-sp-1
+    needs: jenkins
+    steps:
+      - name: Publish security evidence
+        uses: cloudbees-io/publish-evidence-item@v1
+        with:
+          content: |-
+            ## Snyk pipeline evidence (snyk-fitness-demo)
+            Repository: [https://github.com/anuddeeph2/snyk-fitness-demo](https://github.com/anuddeeph2/snyk-fitness-demo) | Workflow run: ${{ cloudbees.run_id }} | Deploy target: namespace `snyk-demo`, Unify environment `synk-multibranch-dev`
+
+            Jenkins build #${{ needs.jenkins.outputs.build_number }}, result ${{ needs.jenkins.outputs.build_result }} ([console](${{ needs.jenkins.outputs.build_url }})). UNSTABLE means the Snyk scan found vulnerabilities (expected for this demo).
+
+            | Scanner | Critical | High | Medium | Low | Total |
+            |---------|----------|------|--------|-----|-------|
+            ${{ needs.jenkins.outputs.snyk_md }}
+
+            | Jenkins stage | Status | Duration |
+            |---------------|--------|----------|
+            ${{ needs.jenkins.outputs.stages_md }}
+
+            Counts come from the snyk.json archived by the Jenkins build; the SARIF results are in the Unify Security Center of this component.
