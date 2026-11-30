@@ -65,6 +65,7 @@ spec:
     IMAGE_TAG       = "${env.BRANCH_NAME.replaceAll('[^A-Za-z0-9_.-]', '-')}-${env.BUILD_NUMBER}"
     UNIFY_API_BASE  = 'https://api.cloudbees.io'
     DEPLOY_NS       = 'snyk-demo'
+    UNIFY_ENVIRONMENT = 'synk-multibranch-dev'
   }
   stages {
     stage('Build and test') {
@@ -129,10 +130,9 @@ spec:
             container('maven') {
               withCredentials([string(credentialsId: 'cloudbees-unify-api-token', variable: 'UNIFY_TOKEN')]) {
                 def unify = load 'unify-integration.groovy'
-                def runId = unify.createRun(env.UNIFY_COMPONENT_ID, env.BRANCH_NAME, env.JOB_NAME, env.BUILD_URL, (env.GIT_COMMIT ?: ''), env.BUILD_NUMBER)
-                echo "Unify run id: ${runId}"
-                unify.registerSecurityResult(env.UNIFY_COMPONENT_ID, runId, "${env.WORKSPACE}/snyk.sarif", 'Snyk', 'sarif')
-                unify.finalizeRun(env.UNIFY_COMPONENT_ID, runId, 'SUCCEEDED')
+                env.UNIFY_RUN_ID = unify.createRun(env.UNIFY_COMPONENT_ID, env.BRANCH_NAME, env.JOB_NAME, env.BUILD_URL, (env.GIT_COMMIT ?: ''), env.BUILD_NUMBER)
+                echo "Unify run id: ${env.UNIFY_RUN_ID}"
+                unify.registerSecurityResult(env.UNIFY_COMPONENT_ID, env.UNIFY_RUN_ID, "${env.WORKSPACE}/snyk.sarif", 'Snyk', 'sarif')
               }
             }
           }
@@ -167,6 +167,47 @@ spec:
               --wait --timeout 5m
             kubectl -n "$DEPLOY_NS" get pods -l app=fitness-tracker
           '''
+        }
+      }
+    }
+    // Registers the pushed image as a build artifact and the Helm release as a deployment to the Unify environment
+    // (Run API; the environment must already exist in Unify, names are case-sensitive; IGS finding 2026-10-30).
+    // Uses the run created for the Snyk upload; creates one when the native registerSecurityScan succeeded.
+    stage('Register artifact and deployment in Unify') {
+      when { expression { params.DEPLOY != false } }
+      steps {
+        catchError(buildResult: 'UNSTABLE', stageResult: 'FAILURE', message: 'Unify artifact/deployment registration failed') {
+          container('maven') {
+            withCredentials([string(credentialsId: 'cloudbees-unify-api-token', variable: 'UNIFY_TOKEN')]) {
+              script {
+                def unify = load 'unify-integration.groovy'
+                if (!env.UNIFY_RUN_ID) {
+                  env.UNIFY_RUN_ID = unify.createRun(env.UNIFY_COMPONENT_ID, env.BRANCH_NAME, env.JOB_NAME, env.BUILD_URL, (env.GIT_COMMIT ?: ''), env.BUILD_NUMBER)
+                }
+                def img = "https://${env.REGISTRY}/${env.APP_NAME}:${env.IMAGE_TAG}"
+                def artifactId = unify.registerArtifact(env.UNIFY_COMPONENT_ID, env.UNIFY_RUN_ID, [
+                  name: 'docker-image', url: img, version: env.IMAGE_TAG, type: 'container', label: "snyk,${env.BRANCH_NAME}"])
+                unify.registerDeployment(env.UNIFY_COMPONENT_ID, env.UNIFY_RUN_ID, env.UNIFY_ENVIRONMENT, [
+                  name: 'docker-image', url: img, version: env.IMAGE_TAG, type: 'container', label: "snyk,${env.BRANCH_NAME}", artifactId: artifactId])
+                echo "Registered artifact ${artifactId} and deployment to ${env.UNIFY_ENVIRONMENT}"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  post {
+    always {
+      script {
+        if (env.UNIFY_RUN_ID) {
+          container('maven') {
+            withCredentials([string(credentialsId: 'cloudbees-unify-api-token', variable: 'UNIFY_TOKEN')]) {
+              def unify = load 'unify-integration.groovy'
+              def st = currentBuild.currentResult == 'FAILURE' ? 'FAILED' : 'SUCCEEDED'
+              try { unify.finalizeRun(env.UNIFY_COMPONENT_ID, env.UNIFY_RUN_ID, st) } catch (e) { echo "finalize failed: ${e.message}" }
+            }
+          }
         }
       }
     }
