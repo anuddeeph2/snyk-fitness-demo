@@ -160,7 +160,7 @@ spec:
       steps {
         container('helm') {
           sh '''
-            helm upgrade --install "$APP_NAME" k8s/helm-chart -n "$DEPLOY_NS" --create-namespace \
+            helm upgrade --install "$APP_NAME" k8s/helm-chart -n "$DEPLOY_NS" \
               --set replicaCount=1 --set image.repository="$REGISTRY/$APP_NAME" --set image.tag="$IMAGE_TAG" \
               --set image.pullPolicy=IfNotPresent --set ingress.enabled=false --set service.type=ClusterIP \
               --set resources.requests.cpu=50m --set resources.requests.memory=256Mi \
