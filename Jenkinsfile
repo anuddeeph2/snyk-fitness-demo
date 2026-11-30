@@ -57,6 +57,8 @@ spec:
     string(name: 'COMPONENT_ID', defaultValue: '89b63eee-6235-4cd9-8876-ad5821301bb1', description: 'Unify component id (Run API fallback only)')
   }
   environment {
+    SNYK_ORG        = "${params.SNYK_ORG ?: 'analla'}"
+    UNIFY_COMPONENT_ID = "${params.COMPONENT_ID ?: '89b63eee-6235-4cd9-8876-ad5821301bb1'}"
     APP_NAME        = 'snyk-fitness-demo'
     SNYK_TOKEN      = credentials('snyk-token')
     REGISTRY        = 'nexus-docker.34.75.0.106.nip.io'
@@ -127,10 +129,10 @@ spec:
             container('maven') {
               withCredentials([string(credentialsId: 'cloudbees-unify-api-token', variable: 'UNIFY_TOKEN')]) {
                 def unify = load 'unify-integration.groovy'
-                def runId = unify.createRun(params.COMPONENT_ID, env.BRANCH_NAME, env.JOB_NAME, env.BUILD_URL, (env.GIT_COMMIT ?: ''), env.BUILD_NUMBER)
+                def runId = unify.createRun(env.UNIFY_COMPONENT_ID, env.BRANCH_NAME, env.JOB_NAME, env.BUILD_URL, (env.GIT_COMMIT ?: ''), env.BUILD_NUMBER)
                 echo "Unify run id: ${runId}"
-                unify.registerSecurityResult(params.COMPONENT_ID, runId, "${env.WORKSPACE}/snyk.sarif", 'Snyk', 'sarif')
-                unify.finalizeRun(params.COMPONENT_ID, runId, 'SUCCEEDED')
+                unify.registerSecurityResult(env.UNIFY_COMPONENT_ID, runId, "${env.WORKSPACE}/snyk.sarif", 'Snyk', 'sarif')
+                unify.finalizeRun(env.UNIFY_COMPONENT_ID, runId, 'SUCCEEDED')
               }
             }
           }
@@ -138,7 +140,7 @@ spec:
       }
     }
     stage('Build image') {
-      when { expression { params.DEPLOY } }
+      when { expression { params.DEPLOY != false } }
       steps {
         container('kaniko') {
           withCredentials([usernamePassword(credentialsId: 'nexus-repo-credentials', usernameVariable: 'NEXUS_USER', passwordVariable: 'NEXUS_PASS')]) {
@@ -154,7 +156,7 @@ spec:
       }
     }
     stage('Deploy (Helm)') {
-      when { expression { params.DEPLOY } }
+      when { expression { params.DEPLOY != false } }
       steps {
         container('helm') {
           sh '''
@@ -168,8 +170,5 @@ spec:
         }
       }
     }
-  }
-  post {
-    always { sh 'rm -f .snyk-bin/snyk' }
   }
 }

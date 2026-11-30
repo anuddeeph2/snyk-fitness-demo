@@ -52,17 +52,20 @@ spec:
     timeout(time: 40, unit: 'MINUTES')
   }
   parameters {
-    string(name: 'BRANCH', defaultValue: 'main', description: 'Branch label used for naming and Unify')
+    string(name: 'BRANCH', defaultValue: 'feature/snyk-e2e', description: 'Branch label used for naming and Unify')
     booleanParam(name: 'DEPLOY', defaultValue: true, description: 'Run the Helm deploy stage')
     string(name: 'SNYK_ORG', defaultValue: 'analla', description: 'Snyk organization slug')
     string(name: 'COMPONENT_ID', defaultValue: '89b63eee-6235-4cd9-8876-ad5821301bb1', description: 'Unify component id')
   }
   environment {
+    BRANCH_LABEL    = "${params.BRANCH ?: 'feature/snyk-e2e'}"
+    SNYK_ORG        = "${params.SNYK_ORG ?: 'analla'}"
+    UNIFY_COMPONENT_ID = "${params.COMPONENT_ID ?: '89b63eee-6235-4cd9-8876-ad5821301bb1'}"
     APP_NAME        = 'snyk-fitness-single'
     UNIFY_TOKEN     = credentials('cloudbees-unify-api-token')
     SNYK_TOKEN      = credentials('snyk-token')
     REGISTRY        = 'nexus-docker.34.75.0.106.nip.io'
-    IMAGE_TAG       = "${params.BRANCH.replaceAll('[^A-Za-z0-9_.-]', '-')}-${env.BUILD_NUMBER}"
+    IMAGE_TAG       = "${env.BRANCH_LABEL.replaceAll('[^A-Za-z0-9_.-]', '-')}-${env.BUILD_NUMBER}"
     UNIFY_API_BASE  = 'https://api.cloudbees.io'
     DEPLOY_NS       = 'snyk-demo-single'
   }
@@ -106,7 +109,7 @@ spec:
               error("Snyk scan failed to run (exit ${rc})")
             }
             // creates or updates the project in the Snyk UI (no manual project needed [unverified, check Snyk UI])
-            sh '''.snyk-bin/snyk monitor --file=pom.xml --org="${SNYK_ORG}" --project-name="${APP_NAME}/${BRANCH}" || echo "snyk monitor failed (non-fatal)"'''
+            sh '''.snyk-bin/snyk monitor --file=pom.xml --org="${SNYK_ORG}" --project-name="${APP_NAME}/${BRANCH_LABEL}" || echo "snyk monitor failed (non-fatal)"'''
           }
         }
       }
@@ -120,15 +123,15 @@ spec:
           script {
             def unify = load 'unify-integration.groovy'
             def sha = sh(script: 'git rev-parse HEAD', returnStdout: true).trim()
-            env.UNIFY_RUN_ID = unify.createRun(params.COMPONENT_ID, params.BRANCH, env.JOB_NAME, env.BUILD_URL, sha, env.BUILD_NUMBER)
+            env.UNIFY_RUN_ID = unify.createRun(env.UNIFY_COMPONENT_ID, env.BRANCH_LABEL, env.JOB_NAME, env.BUILD_URL, sha, env.BUILD_NUMBER)
             echo "Unify run id: ${env.UNIFY_RUN_ID}"
-            unify.registerSecurityResult(params.COMPONENT_ID, env.UNIFY_RUN_ID, "${env.WORKSPACE}/snyk.sarif", 'Snyk', 'sarif')
+            unify.registerSecurityResult(env.UNIFY_COMPONENT_ID, env.UNIFY_RUN_ID, "${env.WORKSPACE}/snyk.sarif", 'Snyk', 'sarif')
           }
         }
       }
     }
     stage('Build image') {
-      when { expression { params.DEPLOY } }
+      when { expression { params.DEPLOY != false } }
       steps {
         container('kaniko') {
           withCredentials([usernamePassword(credentialsId: 'nexus-repo-credentials', usernameVariable: 'NEXUS_USER', passwordVariable: 'NEXUS_PASS')]) {
@@ -144,7 +147,7 @@ spec:
       }
     }
     stage('Deploy (Helm)') {
-      when { expression { params.DEPLOY } }
+      when { expression { params.DEPLOY != false } }
       steps {
         container('helm') {
           sh '''
@@ -159,17 +162,17 @@ spec:
       }
     }
     stage('Register artifact and deployment in Unify') {
-      when { expression { params.DEPLOY && env.UNIFY_RUN_ID } }
+      when { expression { params.DEPLOY != false && env.UNIFY_RUN_ID } }
       steps {
         container('maven') {
           script {
             def unify = load 'unify-integration.groovy'
-            def artifactId = unify.registerArtifact(params.COMPONENT_ID, env.UNIFY_RUN_ID, [
+            def artifactId = unify.registerArtifact(env.UNIFY_COMPONENT_ID, env.UNIFY_RUN_ID, [
               name: 'docker-image', url: "https://${env.REGISTRY}/${env.APP_NAME}:${env.IMAGE_TAG}",
-              version: env.IMAGE_TAG, type: 'container', label: "snyk,${params.BRANCH}"])
-            unify.registerDeployment(params.COMPONENT_ID, env.UNIFY_RUN_ID, 'Develop', [
+              version: env.IMAGE_TAG, type: 'container', label: "snyk,${env.BRANCH_LABEL}"])
+            unify.registerDeployment(env.UNIFY_COMPONENT_ID, env.UNIFY_RUN_ID, 'Develop', [
               name: 'docker-image', url: "https://${env.REGISTRY}/${env.APP_NAME}:${env.IMAGE_TAG}",
-              version: env.IMAGE_TAG, type: 'container', label: "snyk,${params.BRANCH}", artifactId: artifactId])
+              version: env.IMAGE_TAG, type: 'container', label: "snyk,${env.BRANCH_LABEL}", artifactId: artifactId])
           }
         }
       }
@@ -182,7 +185,7 @@ spec:
           container('maven') {
             def unify = load 'unify-integration.groovy'
             def st = currentBuild.currentResult == 'FAILURE' ? 'FAILED' : 'SUCCEEDED'
-            try { unify.finalizeRun(params.COMPONENT_ID, env.UNIFY_RUN_ID, st) } catch (e) { echo "finalize failed: ${e.message}" }
+            try { unify.finalizeRun(env.UNIFY_COMPONENT_ID, env.UNIFY_RUN_ID, st) } catch (e) { echo "finalize failed: ${e.message}" }
           }
         }
       }
