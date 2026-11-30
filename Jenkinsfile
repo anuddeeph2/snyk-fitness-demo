@@ -139,6 +139,37 @@ spec:
         }
       }
     }
+    // JUnit results to the Unify run (Test results tab). Same approach as the IGS income Jenkinsfile: each surefire XML is
+    // wrapped in a <testsuites> root with the suite attributes copied up, uploaded as multipart through the Run API.
+    stage('Publish test results to Unify') {
+      steps {
+        catchError(buildResult: 'UNSTABLE', stageResult: 'FAILURE', message: 'Unify test-results upload failed') {
+          container('maven') {
+            withCredentials([string(credentialsId: 'cloudbees-unify-api-token', variable: 'UNIFY_TOKEN')]) {
+              script {
+                def unify = load 'unify-integration.groovy'
+                if (!env.UNIFY_RUN_ID) {
+                  env.UNIFY_RUN_ID = unify.createRun(env.UNIFY_COMPONENT_ID, env.BRANCH_NAME, env.JOB_NAME, env.BUILD_URL, (env.GIT_COMMIT ?: ''), env.BUILD_NUMBER)
+                }
+                def files = sh(script: "find target/surefire-reports -name '*.xml' 2>/dev/null || true", returnStdout: true).trim().split('\n').findAll { it }
+                if (files.isEmpty()) { echo 'No surefire XML reports found, nothing to upload' }
+                files.eachWithIndex { f, idx ->
+                  def w = "${env.WORKSPACE}/.unify-junit-${idx}.xml"
+                  sh """
+                    ATTRS=\$(grep -o '<testsuite [^>]*>' ${f} | head -1 | sed 's/<testsuite //; s/>\$//')
+                    echo "<?xml version=\\"1.0\\" encoding=\\"UTF-8\\"?><testsuites \$ATTRS>" > ${w}
+                    grep -v '<?xml' ${f} >> ${w}
+                    echo '</testsuites>' >> ${w}
+                  """
+                  unify.publishTestResults(env.UNIFY_COMPONENT_ID, env.UNIFY_RUN_ID, w)
+                  echo "Test results uploaded: ${f}"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
     stage('Build image') {
       when { expression { params.DEPLOY != false } }
       steps {
