@@ -64,7 +64,7 @@ spec:
     REGISTRY        = 'nexus-docker.34.75.0.106.nip.io'
     IMAGE_TAG       = "${params.BRANCH.replaceAll('[^A-Za-z0-9_.-]', '-')}-${env.BUILD_NUMBER}"
     UNIFY_API_BASE  = 'https://api.cloudbees.io'
-    DEPLOY_NS       = 'snyk-demo'
+    DEPLOY_NS       = 'snyk-demo-single'
   }
   stages {
     stage('Build and test') {
