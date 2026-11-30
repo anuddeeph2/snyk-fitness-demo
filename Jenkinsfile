@@ -53,6 +53,7 @@ spec:
   }
   parameters {
     booleanParam(name: 'DEPLOY', defaultValue: true, description: 'Run the Helm deploy stage')
+    booleanParam(name: 'UNIFY_API_FALLBACK', defaultValue: false, description: 'Use the Unify Run API when a native Unify step fails (default: native steps only, as in the IGS multibranch sample)')
     string(name: 'SNYK_ORG', defaultValue: 'analla', description: 'Snyk organization slug')
     string(name: 'COMPONENT_ID', defaultValue: '89b63eee-6235-4cd9-8876-ad5821301bb1', description: 'Unify component id (Run API fallback only)')
   }
@@ -115,25 +116,27 @@ spec:
         always { archiveArtifacts artifacts: 'snyk.sarif,snyk.json', allowEmptyArchive: true }
       }
     }
+    // Native Unify step, as in the IGS multibranch sample (sample-spring-boot-app). The Run API is used only when the
+    // job parameter UNIFY_API_FALLBACK is true (the native step answered 404 errorCode=5 on this component in earlier tests).
     stage('Publish Snyk results to Unify') {
       steps {
         script {
-          def nativeOk = false
           try {
             registerSecurityScan(artifacts: 'snyk.sarif', format: 'sarif', scanner: 'Snyk', archive: true)
-            nativeOk = true
             echo 'registerSecurityScan (native) succeeded'
           } catch (e) {
-            echo "registerSecurityScan (native) failed: ${e.message} -> using the Unify Run API fallback"
-          }
-          if (!nativeOk) {
-            container('maven') {
-              withCredentials([string(credentialsId: 'cloudbees-unify-api-token', variable: 'UNIFY_TOKEN')]) {
-                def unify = load 'unify-integration.groovy'
-                env.UNIFY_RUN_ID = unify.createRun(env.UNIFY_COMPONENT_ID, env.BRANCH_NAME, env.JOB_NAME, env.BUILD_URL, (env.GIT_COMMIT ?: ''), env.BUILD_NUMBER)
-                echo "Unify run id: ${env.UNIFY_RUN_ID}"
-                unify.registerSecurityResult(env.UNIFY_COMPONENT_ID, env.UNIFY_RUN_ID, "${env.WORKSPACE}/snyk.sarif", 'Snyk', 'sarif')
+            echo "registerSecurityScan (native) failed: ${e.message}"
+            if (params.UNIFY_API_FALLBACK == true) {
+              container('maven') {
+                withCredentials([string(credentialsId: 'cloudbees-unify-api-token', variable: 'UNIFY_TOKEN')]) {
+                  def unify = load 'unify-integration.groovy'
+                  env.UNIFY_RUN_ID = unify.createRun(env.UNIFY_COMPONENT_ID, env.BRANCH_NAME, env.JOB_NAME, env.BUILD_URL, (env.GIT_COMMIT ?: ''), env.BUILD_NUMBER)
+                  echo "Unify run id (Run API fallback): ${env.UNIFY_RUN_ID}"
+                  unify.registerSecurityResult(env.UNIFY_COMPONENT_ID, env.UNIFY_RUN_ID, "${env.WORKSPACE}/snyk.sarif", 'Snyk', 'sarif')
+                }
               }
+            } else {
+              unstable('Native registerSecurityScan failed and UNIFY_API_FALLBACK is false')
             }
           }
         }
@@ -141,7 +144,8 @@ spec:
     }
     // JUnit results to the Unify run (Test results tab). Same approach as the IGS income Jenkinsfile: each surefire XML is
     // wrapped in a <testsuites> root with the suite attributes copied up, uploaded as multipart through the Run API.
-    stage('Publish test results to Unify') {
+    stage('Publish test results to Unify (Run API fallback)') {
+      when { expression { params.UNIFY_API_FALLBACK == true } }
       steps {
         catchError(buildResult: 'UNSTABLE', stageResult: 'FAILURE', message: 'Unify test-results upload failed') {
           container('maven') {
@@ -207,21 +211,35 @@ spec:
     stage('Register artifact and deployment in Unify') {
       when { expression { params.DEPLOY != false } }
       steps {
-        catchError(buildResult: 'UNSTABLE', stageResult: 'FAILURE', message: 'Unify artifact/deployment registration failed') {
-          container('maven') {
-            withCredentials([string(credentialsId: 'cloudbees-unify-api-token', variable: 'UNIFY_TOKEN')]) {
-              script {
-                def unify = load 'unify-integration.groovy'
-                if (!env.UNIFY_RUN_ID) {
-                  env.UNIFY_RUN_ID = unify.createRun(env.UNIFY_COMPONENT_ID, env.BRANCH_NAME, env.JOB_NAME, env.BUILD_URL, (env.GIT_COMMIT ?: ''), env.BUILD_NUMBER)
+        script {
+          def img = "https://${env.REGISTRY}/${env.APP_NAME}:${env.IMAGE_TAG}"
+          try {
+            // native steps, same calls as the IGS multibranch sample (vars/unifyPublisher.groovy)
+            env.DOCKER_ARTIFACT_ID = registerBuildArtifactMetadata(
+              name: 'docker-image', version: env.IMAGE_TAG, url: img, type: 'Docker',
+              label: "snyk,${env.BRANCH_NAME},build-${env.BUILD_NUMBER}")
+            echo "Artifact registered (native), id ${env.DOCKER_ARTIFACT_ID}"
+            registerDeployedArtifactMetadata(
+              artifactId: env.DOCKER_ARTIFACT_ID, targetEnvironment: env.UNIFY_ENVIRONMENT,
+              labels: "namespace=${env.DEPLOY_NS}")
+            echo "Deployment registered (native) to ${env.UNIFY_ENVIRONMENT}"
+          } catch (e) {
+            echo "Native artifact/deployment registration failed: ${e.message}"
+            if (params.UNIFY_API_FALLBACK == true) {
+              container('maven') {
+                withCredentials([string(credentialsId: 'cloudbees-unify-api-token', variable: 'UNIFY_TOKEN')]) {
+                  def unify = load 'unify-integration.groovy'
+                  if (!env.UNIFY_RUN_ID) {
+                    env.UNIFY_RUN_ID = unify.createRun(env.UNIFY_COMPONENT_ID, env.BRANCH_NAME, env.JOB_NAME, env.BUILD_URL, (env.GIT_COMMIT ?: ''), env.BUILD_NUMBER)
+                  }
+                  def artifactId = unify.registerArtifact(env.UNIFY_COMPONENT_ID, env.UNIFY_RUN_ID, [
+                    name: 'docker-image', url: img, version: env.IMAGE_TAG, type: 'container', label: "snyk,${env.BRANCH_NAME}"])
+                  unify.registerDeployment(env.UNIFY_COMPONENT_ID, env.UNIFY_RUN_ID, env.UNIFY_ENVIRONMENT, [
+                    name: 'docker-image', url: img, version: env.IMAGE_TAG, type: 'container', label: "snyk,${env.BRANCH_NAME}", artifactId: artifactId])
                 }
-                def img = "https://${env.REGISTRY}/${env.APP_NAME}:${env.IMAGE_TAG}"
-                def artifactId = unify.registerArtifact(env.UNIFY_COMPONENT_ID, env.UNIFY_RUN_ID, [
-                  name: 'docker-image', url: img, version: env.IMAGE_TAG, type: 'container', label: "snyk,${env.BRANCH_NAME}"])
-                unify.registerDeployment(env.UNIFY_COMPONENT_ID, env.UNIFY_RUN_ID, env.UNIFY_ENVIRONMENT, [
-                  name: 'docker-image', url: img, version: env.IMAGE_TAG, type: 'container', label: "snyk,${env.BRANCH_NAME}", artifactId: artifactId])
-                echo "Registered artifact ${artifactId} and deployment to ${env.UNIFY_ENVIRONMENT}"
               }
+            } else {
+              unstable('Native artifact/deployment registration failed and UNIFY_API_FALLBACK is false')
             }
           }
         }
