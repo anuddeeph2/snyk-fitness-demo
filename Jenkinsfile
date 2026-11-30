@@ -65,7 +65,7 @@ spec:
     IMAGE_TAG       = "${env.BRANCH_NAME.replaceAll('[^A-Za-z0-9_.-]', '-')}-${env.BUILD_NUMBER}"
     UNIFY_API_BASE  = 'https://api.cloudbees.io'
     DEPLOY_NS       = 'snyk-demo'
-    UNIFY_ENVIRONMENT = 'synk-multibranch-dev'
+    UNIFY_ENVIRONMENT = 'snyk-multibranch-dev'
   }
   stages {
     stage('Build and test') {

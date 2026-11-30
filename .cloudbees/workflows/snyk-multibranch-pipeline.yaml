@@ -86,7 +86,7 @@ jobs:
         with:
           content: |-
             ## Snyk pipeline evidence (snyk-fitness-demo)
-            Repository: [https://github.com/anuddeeph2/snyk-fitness-demo](https://github.com/anuddeeph2/snyk-fitness-demo) | Workflow run: ${{ cloudbees.run_id }} | Deploy target: namespace `snyk-demo`, Unify environment `synk-multibranch-dev`
+            Repository: [https://github.com/anuddeeph2/snyk-fitness-demo](https://github.com/anuddeeph2/snyk-fitness-demo) | Workflow run: ${{ cloudbees.run_id }} | Deploy target: namespace `snyk-demo`, Unify environment `snyk-multibranch-dev`
 
             Jenkins build #${{ needs.jenkins.outputs.build_number }}, result ${{ needs.jenkins.outputs.build_result }} ([console](${{ needs.jenkins.outputs.build_url }})). UNSTABLE means the Snyk scan found vulnerabilities (expected for this demo).
 
