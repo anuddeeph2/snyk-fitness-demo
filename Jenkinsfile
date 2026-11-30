@@ -54,7 +54,7 @@ spec:
   parameters {
     booleanParam(name: 'DEPLOY', defaultValue: true, description: 'Run the Helm deploy stage')
     string(name: 'SNYK_ORG', defaultValue: 'analla', description: 'Snyk organization slug')
-    string(name: 'COMPONENT_ID', defaultValue: 'REPLACE_WITH_UNIFY_COMPONENT_ID', description: 'Unify component id (Run API fallback only)')
+    string(name: 'COMPONENT_ID', defaultValue: '89b63eee-6235-4cd9-8876-ad5821301bb1', description: 'Unify component id (Run API fallback only)')
   }
   environment {
     APP_NAME        = 'snyk-fitness-demo'
